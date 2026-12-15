@@ -4,6 +4,7 @@ import BrainCore
 import BrainWhisper
 import AudioToolbox
 import Carbon.HIToolbox
+import IOKit.pwr_mgt
 
 // MARK: - Log
 
@@ -19,6 +20,37 @@ enum Log {
             try? Data(tail[cut...]).write(to: url, options: .atomic)
         }
     }
+    /// One line describing this Mac and build, written at launch so a user's log answers "which Mac, which macOS,
+    /// which version, which model" without a round trip. Stays in the local log; telemetry does not send it.
+    static var systemSummary: String {
+        func sysctlString(_ name: String) -> String {
+            var size = 0
+            guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "?" }
+            var buf = [CChar](repeating: 0, count: size)
+            guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return "?" }
+            return String(cString: buf)
+        }
+        let p = ProcessInfo.processInfo
+        let ramGB = Int((Double(p.physicalMemory) / 1_073_741_824).rounded())
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let freeGB = (try? FileManager.default.homeDirectoryForCurrentUser
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage)
+            .flatMap { $0 }.map { String($0 / 1_000_000_000) } ?? "?"
+        return "app=\(AppInfo.version)(\(build)) macOS=\(p.operatingSystemVersionString) model=\(sysctlString("hw.model")) "
+            + "chip=\(sysctlString("machdep.cpu.brand_string")) cores=\(p.activeProcessorCount) ram=\(ramGB)GB "
+            + "disk_free=\(freeGB)GB locale=\(Locale.current.identifier) path=\(Bundle.main.bundlePath)"
+    }
+
+    /// Objective-C exceptions (AppKit, AVFoundation) otherwise end the app with nothing in our log.
+    static func installExceptionLogging() {
+        NSSetUncaughtExceptionHandler { e in
+            let line = "\(Date().formatted(.iso8601)) CRASH uncaught exception \(e.name.rawValue): \(e.reason ?? "") "
+                + "stack: \(e.callStackSymbols.prefix(25).joined(separator: " | "))\n"
+            // Synchronously: the process ends right after this returns.
+            if let h = try? FileHandle(forWritingTo: Log.url) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        }
+    }
+
     static func write(_ msg: String) {
         let line = "\(Date().formatted(.iso8601)) \(msg)\n"
         queue.async {
@@ -97,7 +129,8 @@ enum Pref {
             "undoKey": kVK_ANSI_R, "undoMods": controlKey | optionKey,   // ⌃⌥R: R for raw
             "hotkeyMode": "hybrid", "whisperModel": ModelLocator.preferredModel,
             "cleanupEnabled": true, "claudeModel": "claude-haiku-5-5", "cleanupTimeout": 3.0,
-            "autoLearn": true, "offerMeetings": true,
+            "autoLearn": true, "offerMeetings": true, "muteWhileDictating": true,
+            "micWarmSeconds": MicWarmPolicy.defaultSeconds, "releaseMicWhenAudioPlaying": true,
         ])
     }
     static var dictate: Shortcut {
@@ -128,8 +161,18 @@ final class HotkeyCenter {
     /// Called once Accessibility is granted while running: a global monitor added before that never receives events.
     func accessibilityGranted() { modifierWatcher.reinstallMonitors() }
 
-    func register(id: UInt32, shortcut: Shortcut, down: @escaping () -> Void, up: @escaping () -> Void = {}) {
+    /// False while the screen is locked or another user is on the console. Read live at each press, since lock
+    /// notifications can arrive late. Releases always pass, so a recording held through a lock still stops.
+    static var sessionAllowsShortcuts: Bool {
+        SessionPolicy.allowsShortcuts(sessionProperties: CGSessionCopyCurrentDictionary() as? [String: Any])
+    }
+
+    func register(id: UInt32, shortcut: Shortcut, down rawDown: @escaping () -> Void, up: @escaping () -> Void = {}) {
         install()
+        let down = {
+            guard HotkeyCenter.sessionAllowsShortcuts else { Log.write("shortcut \(id) ignored: session locked or inactive"); return }
+            rawDown()
+        }
         if let old = refs[id] { UnregisterEventHotKey(old); refs[id] = nil }
         failed.remove(id)
         modifierWatcher.remove(id)
@@ -232,11 +275,113 @@ final class ModifierWatcher {
     }
 }
 
+// MARK: - Esc during a dictation (event tap)
+// A global NSEvent monitor can only watch, so the Esc that cancels a dictation also reached the app in front and
+// cancelled things there too (a running Claude Code agent, a Telegram draft). A session event tap can drop it.
+// The tap runs on its own thread, so a busy main thread never holds up typing, and it is only enabled while a
+// dictation runs (and until a swallowed Esc comes back up): the rest of the time no key passes through it.
+
+final class EscapeTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gate = EscapeGate()
+    private var active = false
+    private var tap: CFMachPort?
+    private let onPress: () -> Void
+
+    /// `onPress` runs on the main thread, once per Esc that belongs to the dictation.
+    init(onPress: @escaping () -> Void) { self.onPress = onPress }
+
+    /// False when macOS refuses the tap (no Accessibility yet); the caller then falls back to a watching monitor.
+    func install() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if tap != nil { return true }
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                           eventsOfInterest: mask, callback: escapeTapCallback,
+                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+        tap = port
+        CGEvent.tapEnable(tap: port, enable: active)
+        let source = CFMachPortCreateRunLoopSource(nil, port, 0)
+        let thread = Thread {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            CFRunLoopRun()
+        }
+        thread.name = "Esc tap"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        return true
+    }
+
+    /// Called from `phase` on the main thread; the tap thread reads `active` under the lock.
+    func setActive(_ on: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        active = on
+        updateEnabled()
+    }
+
+    /// Lock held.
+    private func updateEnabled() {
+        guard let tap else { return }
+        let want = active || gate.holding
+        if CGEvent.tapIsEnabled(tap: tap) != want { CGEvent.tapEnable(tap: tap, enable: want) }
+    }
+
+    fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        lock.lock(); defer { lock.unlock() }
+        guard type == .keyDown || type == .keyUp else {
+            // macOS turns a tap off when it is slow or on some user input; it stays off unless turned back on.
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { updateEnabled() }
+            return Unmanaged.passUnretained(event)
+        }
+        let decision = gate.handle(keyCode: event.getIntegerValueField(.keyboardEventKeycode), isDown: type == .keyDown,
+                                   isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+                                   flags: event.flags.rawValue, active: active)
+        if decision == .press { DispatchQueue.main.async(execute: onPress) }
+        updateEnabled()        // off again once the dictation is over and the last swallowed Esc is up
+        return decision == .pass ? Unmanaged.passUnretained(event) : nil
+    }
+}
+
+private func escapeTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
+                               userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    guard let userInfo else { return Unmanaged.passUnretained(event) }
+    return Unmanaged<EscapeTap>.fromOpaque(userInfo).takeUnretainedValue().handle(type, event)
+}
+
 // MARK: - Microphone
 // Starting an audio engine cold takes 100-500 ms (more with Bluetooth), which used to eat the first words. With
 // `warmSeconds` > 0 the engine stays running for a while after a recording and keeps the last 0.3 s as pre-roll, so the
 // next dictation starts instantly and also catches speech that began just before the key press. The system microphone
 // indicator stays on during that window; meetings use warmSeconds = 0 and release the microphone at once.
+
+/// Keeps the display (and with it the screen saver and lock) from kicking in during a recording; a long meeting or
+/// dictation has no keyboard or mouse input. Adapted from VoiceInk (GPL-3.0): ScreenSleepPreventer.swift.
+final class DisplayAwake: @unchecked Sendable {
+    private let reason: String
+    private var id: IOPMAssertionID = 0
+    private let lock = NSLock()
+    init(reason: String) { self.reason = reason }
+
+    func hold() {
+        lock.withLock {
+            guard id == 0 else { return }
+            var new: IOPMAssertionID = 0
+            let status = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                                     IOPMAssertionLevel(kIOPMAssertionLevelOn), reason as CFString, &new)
+            if status == kIOReturnSuccess { id = new } else { Log.write("display sleep assertion failed: \(status)") }
+        }
+    }
+
+    func release() {
+        lock.withLock {
+            guard id != 0 else { return }
+            // Cleared first: a failed release leaves an invalid ID that would block every later hold().
+            let old = id; id = 0
+            let status = IOPMAssertionRelease(old)
+            if status != kIOReturnSuccess { Log.write("display sleep assertion release failed: \(status)") }
+        }
+    }
+}
 
 final class MicRecorder: @unchecked Sendable {
     private var engine: AVAudioEngine?
@@ -247,6 +392,9 @@ final class MicRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private let resampler = StreamResampler()
     private var cooldown: DispatchWorkItem?
+    private var startedAt: Date?
+    private var captured = 0                      // 16 kHz samples delivered since start(), kept or handed over
+    private let awake = DisplayAwake(reason: "Brain Input is recording")
     var warmSeconds: Double = 0
     var onLevel: ((Float) -> Void)?
     /// When set, samples are handed over in chunks instead of being kept (meetings).
@@ -262,22 +410,33 @@ final class MicRecorder: @unchecked Sendable {
     /// True when start() will return immediately.
     var isWarm: Bool { lock.withLock { engine?.isRunning == true } }
 
+    /// True when the microphone in use (the picked one, else the system default) is a Bluetooth device.
+    var usesBluetooth: Bool { (MicDevices.selectedDeviceID ?? MicDevices.defaultInputID()).map(SystemOutputs.isBluetooth) ?? false }
+
     /// Safe to call off the main thread; the cold path blocks until the input device is running.
     func start() throws {
         cancelCooldown()
         if let e = lock.withLock({ engine }), !e.isRunning { teardown() }   // device change stopped it
         let wasWarm = lock.withLock { engine != nil }
         if !wasWarm { try buildEngine() }
-        lock.withLock { samples = preRoll; preRoll = []; recording = true; heard = wasWarm }
+        lock.withLock { samples = preRoll; preRoll = []; recording = true; heard = wasWarm; captured = 0; startedAt = Date() }
+        awake.hold()
     }
 
-    private func buildEngine() throws {
+    /// `strict` throws when the picked microphone cannot be selected, instead of quietly using the system default.
+    private func buildEngine(strict: Bool = false) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         // Record from the microphone picked in the menu bar; without a pick (or if it is unplugged) the system default applies.
         if var dev = MicDevices.selectedDeviceID, let au = input.audioUnit {
             let err = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
-            if err != noErr { Log.write("could not select microphone (\(err)); using system default") }
+            if err != noErr {
+                if strict { throw NSError(domain: "BrainInput", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not select the microphone (\(err))"]) }
+                Log.write("could not select microphone (\(err)); using system default")
+            }
+        }
+        if strict, MicDevices.selectedDeviceID == nil, UserDefaults.standard.string(forKey: MicDevices.prefKey) != nil {
+            throw NSError(domain: "BrainInput", code: 3, userInfo: [NSLocalizedDescriptionKey: "The microphone is not connected"])
         }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -289,6 +448,7 @@ final class MicRecorder: @unchecked Sendable {
             guard !s.isEmpty else { return }
             let live: Bool = self.lock.withLock {
                 if self.recording {
+                    self.captured += s.count
                     if self.onSamples == nil { self.samples += s }
                     if !self.heard, AudioMath.rms(s) > 1e-5 { self.heard = true }
                     return true
@@ -303,7 +463,23 @@ final class MicRecorder: @unchecked Sendable {
         }
         engine.prepare()
         try engine.start()
-        lock.withLock { self.engine = engine }
+        // A start() and a switchDevice() can build at the same time (stop and start again during a switch): the last one wins.
+        let replaced: AVAudioEngine? = lock.withLock { let old = self.engine; self.engine = engine; return old }
+        replaced?.inputNode.removeTap(onBus: 0)
+        replaced?.stop()
+    }
+
+    /// Moves a recording in progress to the microphone now picked, keeping what was recorded so far: the new tap
+    /// appends to the same samples, through the same 16 kHz resampler (it rebuilds its converter when the format
+    /// changes). The old engine stops first, since two engines on one input device can fight over it. Throws if the
+    /// new device does not start; the caller then picks the old one again and calls this once more.
+    /// Not recording, it just drops the warm engine, like resetDevice(). Blocks while the device starts.
+    func switchDevice() throws {
+        guard lock.withLock({ recording }) else { resetDevice(); return }
+        cancelCooldown(); teardown()
+        try buildEngine(strict: true)
+        // Released while the new device was starting and stop() set no warm period: nobody would stop this engine.
+        if lock.withLock({ !recording && cooldown == nil }) { teardown() }
     }
 
     /// The audio recorded so far, without stopping.
@@ -316,8 +492,21 @@ final class MicRecorder: @unchecked Sendable {
 
     @discardableResult
     func stop() -> [Float] {
-        let out: [Float] = lock.withLock { recording = false; preRoll = []; let s = samples; samples = []; return s }
-        if warmSeconds > 0 {
+        let (out, dead): ([Float], Bool) = lock.withLock {
+            recording = false; preRoll = []
+            let s = samples; samples = []
+            // After a sample-rate or route change (a DAW, Bluetooth) a running input can keep "running" while it delivers
+            // no frames, and a warm engine would carry that into the next dictation. Adapted from VoiceInk (GPL-3.0),
+            // CoreAudioRecorder.capturedTooLittleAudio: under 150 ms of audio from a take of at least half a second.
+            let held = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+            startedAt = nil
+            return (s, held >= 0.5 && captured < 2400)
+        }
+        awake.release()
+        if dead {
+            Log.write("microphone delivered almost no audio; rebuilding the input next time")
+            cancelCooldown(); teardown()
+        } else if warmSeconds > 0 {
             let work = DispatchWorkItem { [weak self] in self?.teardown() }
             lock.withLock { cooldown = work }
             DispatchQueue.main.asyncAfter(deadline: .now() + warmSeconds, execute: work)
@@ -354,7 +543,30 @@ final class ClipboardPaster: TextInserter, @unchecked Sendable {
 
     static var trusted: Bool { AXIsProcessTrusted() }
 
+    /// The paste still being delivered. A second paste waits for it: otherwise its text can replace ours on the
+    /// clipboard between our write and our ⌘V, and the wrong text lands. Same idea as VoiceInk's paste queue
+    /// (CursorPaster.swift, GPL-3.0); unlike VoiceInk it does not wait for the clipboard restore, which a new paste skips.
+    @MainActor private var inFlight: Task<Bool, Never>?
+
+    /// Wait between writing the clipboard and posting ⌘V. VoiceInk raised it from 100 to 200 ms because slower apps
+    /// (Electron, browsers) sometimes pasted the old clipboard. `defaults write com.arminbognar.BrainInput pasteDelayMs 80`
+    /// brings back the old value.
+    static var prePasteDelay: Duration {
+        let ms = UserDefaults.standard.integer(forKey: "pasteDelayMs")
+        return .milliseconds(ms > 0 ? ms : 200)
+    }
+
     func insert(_ text: String) async -> Bool {
+        let job: Task<Bool, Never> = await MainActor.run {
+            let previous = inFlight
+            let job = Task { _ = await previous?.value; return await self.paste(text) }
+            inFlight = job
+            return job
+        }
+        return await job.value
+    }
+
+    private func paste(_ text: String) async -> Bool {
         let canPaste = Self.trusted
         await MainActor.run {
             let pb = NSPasteboard.general
@@ -376,7 +588,7 @@ final class ClipboardPaster: TextInserter, @unchecked Sendable {
             await MainActor.run { saved = nil; onNeedsManualPaste?() }
             return false
         }
-        try? await Task.sleep(for: .milliseconds(80))
+        try? await Task.sleep(for: Self.prePasteDelay)
         Self.post(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
         restoreTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(700))

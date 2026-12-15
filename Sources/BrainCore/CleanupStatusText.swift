@@ -3,9 +3,14 @@ import Foundation
 /// Short, user-facing wording for the clean-up status stored with each dictation.
 /// The stored status keeps the raw detail for the log; only what users see goes through here.
 public enum CleanupStatusText {
+    /// Stored when the matched mode has "Enhance with Claude" switched off.
+    public static let offForMode = "off for mode"
+
     /// A short reason, used in history chips ("raw · timed out") and notices ("Not enhanced · timed out").
-    public static func reason(_ status: String) -> String {
+    /// With the mode's name, "off for mode" reads "off for Coding".
+    public static func reason(_ status: String, modeName: String? = nil) -> String {
         switch status {
+        case offForMode: return modeName.map { "off for \($0)" } ?? "off for this mode"
         case "ok": return "enhanced"
         case "timeout": return "timed out"
         case "cancelled": return "cancelled"

@@ -72,6 +72,7 @@ final class MeetingController {
                     Task { await session.feed(s, speaker: "Them") }
                 }
             } catch { state.notice("System audio: \(error)", seconds: 6); Log.write("tap failed: \(error)") }   // still record my side
+            state.outputMute.restore()      // a dictation may have just muted the sound
             mic.onSamples = { s in Task { await session.feed(s, speaker: "Me") } }
             do { try mic.start() } catch { tap.stop(); state.notice("Microphone error: \(error.localizedDescription)", seconds: 4); return }
             self.session = session; startedAt = info.startedAt; recordingFor = app; missing = 0

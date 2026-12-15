@@ -103,6 +103,7 @@ final class LiveFixtureTests: XCTestCase {
 
     static let parakeet = ParakeetTranscriber()
     func parakeet() throws -> ParakeetTranscriber {
+        setenv("BRAININPUT_ENCODER", "gpu", 1)    // no background Neural Engine compile during the test run
         guard ParakeetTranscriber.isInstalled else { throw XCTSkip("Parakeet v3 not installed in \(ParakeetTranscriber.cacheDirectory.path)") }
         return Self.parakeet
     }
@@ -141,6 +142,7 @@ final class FileLoadingTests: XCTestCase {
     /// timed from the token timings.
     func testFileTranscriptionOnParakeetMatchesOnePass() async throws {
         guard ParakeetTranscriber.isInstalled else { throw XCTSkip("Parakeet not installed") }
+        setenv("BRAININPUT_ENCODER", "gpu", 1)
         let p = ParakeetTranscriber()
         let audio = try samples("de_long") + [Float](repeating: 0, count: 16000) + (try samples("en_long"))
         let one = try await p.transcribe(samples: audio, prompt: nil)

@@ -34,7 +34,14 @@ struct ModesView: View {
                             TextEditor(text: lines($modes[i].urlPatterns)).font(.system(.caption, design: .monospaced)).frame(minHeight: 60)
                         }
                     }
+                    Toggle(isOn: Binding(get: { modes[i].enhances }, set: { modes[i].enhance = $0 })) {
+                        Text("Enhance with Claude")
+                        Text(modes[i].id == "coding"
+                             ? "Off by default: AI assistants understand raw speech, and enhancing adds about 1 s and can change what you meant."
+                             : "Clean up the dictation with Claude before it is inserted. When off, only filler words are removed.")
+                    }
                     Toggle("Read the visible window so names on screen are spelled as shown", isOn: $modes[i].readsScreen)
+                        .disabled(!modes[i].enhances)   // the screen text only goes into the clean-up prompt
                 }
                 .formStyle(.grouped)
                 .onChange(of: modes) { save() }

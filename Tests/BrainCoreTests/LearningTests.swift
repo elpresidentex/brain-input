@@ -124,3 +124,30 @@ final class LearningTests: XCTestCase {
         XCTAssertTrue(model.calls[0].user.contains("<previous_card>"))
     }
 }
+
+final class LearnPolicyTests: XCTestCase {
+    func testNamesAreLearnedOnFirstFixAndJunkIsNot() {
+        // From real edits: a misheard company name, and edits that are not vocabulary.
+        let d = EditDiff.compare(inserted: "Ich bringe es zum DRL Shop um die Ecke.", field: "Ich bringe es zum DHL Shop um die Ecke.")
+        XCTAssertEqual(d?.corrections, [Correction(from: "DRL", to: "DHL")])
+        XCTAssertFalse(EditDiff.isWordFix(from: "is", to: "the"), "function words")
+        XCTAssertFalse(EditDiff.isWordFix(from: "run", to: "ran"), "inflection")
+        XCTAssertFalse(EditDiff.isWordFix(from: "gonna", to: "going to"), "contraction")
+        XCTAssertFalse(EditDiff.isWordFix(from: "Hello", to: "it.Hello"), "sentences run together")
+        XCTAssertFalse(EditDiff.isWordFix(from: "Create", to: "Reference"), "a different word")
+
+        let dict = DictionaryStore(url: tempURL("dict.json"))
+        XCTAssertEqual(dict.record([Correction(from: "DRL", to: "DHL")]).map(\.term), ["DHL"])
+        XCTAssertEqual(DictionaryStore.sightingsNeeded(for: "Katarzyna"), 2)
+    }
+
+    func testTwoRunningCopiesDoNotWipeEachOther() {
+        let url = tempURL("dict.json")
+        let a = DictionaryStore(url: url), b = DictionaryStore(url: url)   // b loaded before a learned anything
+        a.record([Correction(from: "kaderzina", to: "Katarzyna")])
+        b.record([Correction(from: "DRL", to: "DHL")])
+        let disk = DictionaryStore(url: url)
+        XCTAssertEqual(disk.entries.map(\.term), ["DHL"])
+        XCTAssertEqual(disk.candidates.map(\.0.to), ["Katarzyna"])
+    }
+}

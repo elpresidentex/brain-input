@@ -14,7 +14,7 @@ public struct Correction: Codable, Hashable, Sendable {
 }
 
 /// Personal vocabulary. Feeds whisper's initial prompt and the clean-up prompt, and grows from my edits:
-/// a word I fix more than once becomes an entry.
+/// a name I fix once, or an ordinary word I fix twice, becomes an entry (rules adapted from VoiceInk, see LearnPolicy).
 public final class DictionaryStore: @unchecked Sendable {
     struct File: Codable { var entries: [DictEntry] = []; var candidates: [String: Int] = [:] }
     private let url: URL
@@ -35,7 +35,7 @@ public final class DictionaryStore: @unchecked Sendable {
     }
 
     public var entries: [DictEntry] { lock.withLock { file.entries.sorted { $0.added > $1.added } } }
-    /// Corrections seen once, waiting for a second sighting.
+    /// Corrections seen fewer times than `sightingsNeeded`, waiting for another sighting.
     public var candidates: [(Correction, Int)] {
         lock.withLock { file.candidates.compactMap { k, v in Self.split(k).map { ($0, v) } }.sorted { $0.0.to < $1.0.to } }
     }
@@ -47,6 +47,7 @@ public final class DictionaryStore: @unchecked Sendable {
     public func add(_ term: String, source: String = "manual", heardAs: [String] = []) {
         let term = term.trimmed
         guard !term.isEmpty else { return }
+        reload()
         lock.withLock {
             if let i = file.entries.firstIndex(where: { $0.term == term }) {
                 file.entries[i].heardAs = Array(Set(file.entries[i].heardAs + heardAs)).sorted()
@@ -56,6 +57,7 @@ public final class DictionaryStore: @unchecked Sendable {
     }
 
     public func remove(_ term: String) {
+        reload()
         lock.withLock {
             file.entries.removeAll { $0.term == term }
             file.candidates = file.candidates.filter { Self.split($0.key)?.to != term }
@@ -63,20 +65,38 @@ public final class DictionaryStore: @unchecked Sendable {
         persist()
     }
 
+    /// Sightings needed before a correction becomes an entry. A name or identifier (a capital after the first letter,
+    /// or a digit: DHL, Founder-Mode, GPT4) is learned on the first fix, as VoiceInk does; an ordinary word needs two.
+    public static func sightingsNeeded(for term: String) -> Int {
+        term.dropFirst().contains(where: \.isUppercase) || term.contains(where: \.isNumber) ? 1 : promoteAfter
+    }
+
     /// Counts corrections; returns the entries that crossed the threshold with this call.
     @discardableResult
     public func record(_ corrections: [Correction]) -> [DictEntry] {
-        var promoted: [DictEntry] = []
-        for c in corrections {
-            let n: Int = lock.withLock { file.candidates[Self.key(c), default: 0] += 1; return file.candidates[Self.key(c)]! }
-            if n >= Self.promoteAfter {
-                lock.withLock { file.candidates[Self.key(c)] = nil }
-                add(c.to, source: "learned", heardAs: [c.from.lowercased()])
-                if let e = entries.first(where: { $0.term == c.to }) { promoted.append(e) }
+        guard !corrections.isEmpty else { return [] }
+        reload()      // another running copy of the app may have written since this one loaded
+        var promoted: [String] = []
+        lock.withLock {
+            for c in corrections {
+                file.candidates[Self.key(c), default: 0] += 1
+                guard file.candidates[Self.key(c)]! >= Self.sightingsNeeded(for: c.to) else { continue }
+                file.candidates[Self.key(c)] = nil
+                promoted.append(c.to)
+                if let i = file.entries.firstIndex(where: { $0.term == c.to }) {
+                    file.entries[i].heardAs = Array(Set(file.entries[i].heardAs + [c.from.lowercased()])).sorted()
+                } else { file.entries.append(DictEntry(term: c.to, source: "learned", heardAs: [c.from.lowercased()])) }
             }
         }
         persist()
-        return promoted
+        return entries.filter { promoted.contains($0.term) }
+    }
+
+    /// Re-reads the file so a write merges with what is on disk instead of replacing it with an old copy.
+    private func reload() {
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        guard let disk = try? dec.decode(File.self, from: Data(contentsOf: url)) else { return }
+        lock.withLock { file = disk }
     }
 
     /// Whisper's initial prompt biases spelling. It holds roughly 220 tokens, so newest terms win.
@@ -136,6 +156,19 @@ public enum EditDiff {
         return prev[b.count]
     }
 
+    /// A replaced span is learned only if it passes VoiceInk's rules (up to three words, no comma, not function words,
+    /// an inflection or a contraction) and still sounds like what was dictated: an edit that shares under 40% of its
+    /// letters is a rephrase. VoiceInk has no such check but asks the user or an AI instead; brain-input learns silently.
+    static func isWordFix(from f: String, to t: String) -> Bool {
+        guard !f.isEmpty, !t.isEmpty, LearnPolicy.accepts(source: f, destination: t) else { return false }
+        // "Hello" → "it.Hello": the field ran two sentences together, nothing was corrected.
+        let lf = f.lowercased(), lt = t.lowercased()
+        if lt != lf, lt.hasSuffix(lf) || lt.hasPrefix(lf), let joint = lt.hasSuffix(lf) ? lt.dropLast(lf.count).last : lt.dropFirst(lf.count).first,
+           joint.isPunctuation { return false }
+        let dist = levenshtein(lf, lt)
+        return dist > 0 && Double(dist) <= Double(max(f.count, t.count)) * 0.6
+    }
+
     /// Finds what became of `inserted` inside the field's current value.
     /// Returns nil when the text is gone or unrecognisable (sent, deleted, another field).
     public static func compare(inserted: String, field: String) -> (finalText: String, corrections: [Correction])? {
@@ -163,10 +196,8 @@ public enum EditDiff {
         let anchors = [(-1, start - 1)] + pairs + [(a.count, end + 1)]
         for (p, q) in zip(anchors, anchors.dropFirst()) {
             let from = (p.0 + 1..<q.0).map { a[$0].text }, to = (p.1 + 1..<q.1).map { b[$0].text }
-            guard (1...2).contains(from.count), (1...2).contains(to.count) else { continue }
             let f = from.joined(separator: " "), t = to.joined(separator: " ")
-            let dist = levenshtein(f.lowercased(), t.lowercased())
-            if !f.isEmpty, !t.isEmpty, dist > 0, Double(dist) <= Double(max(f.count, t.count)) * 0.6 { corrections.append(Correction(from: f, to: t)) }
+            if isWordFix(from: f, to: t) { corrections.append(Correction(from: f, to: t)) }
         }
         // Same word, new casing: learn brand-style capitals (GitHub, iOS, API), ignore sentence starts.
         for (x, y) in pairs where a[x].text != b[y].text {

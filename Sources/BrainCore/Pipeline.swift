@@ -93,6 +93,11 @@ public actor DictationPipeline {
             d.cleanup = p.detail
             if let cleaned = p.text?.trimmed, !cleaned.isEmpty { rec.cleaned = cleaned; text = cleaned }
         }
+        // Not enhanced (off for this mode, no key, too short, offline, timeout): still drop "um" and "äh". rec.raw stays untouched for ⌃⌥Z.
+        if rec.cleaned == nil {
+            let tidied = FillerCleanup.remove(from: text, language: rec.language)
+            if !tidied.isEmpty { text = tidied }
+        }
 
         if Task.isCancelled { return nil }       // cancelled with Esc: nothing is inserted or saved
         onStage?(.inserting)

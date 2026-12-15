@@ -12,12 +12,21 @@ public struct Mode: Codable, Identifiable, Equatable, Sendable {
     /// Read the visible text of the focused window so on-screen names are spelled as shown.
     public var readsScreen: Bool
     public var builtIn: Bool
+    /// Send the dictation to Claude for clean-up. nil means I never touched the toggle, so the built-in default
+    /// applies; that way a modes.json saved before this setting existed still gets Coding switched off.
+    public var enhance: Bool?
 
     public init(id: String, name: String, instructions: String, bundleIDs: [String] = [], urlPatterns: [String] = [],
-                readsScreen: Bool = false, builtIn: Bool = false) {
+                readsScreen: Bool = false, builtIn: Bool = false, enhance: Bool? = nil) {
         self.id = id; self.name = name; self.instructions = instructions; self.bundleIDs = bundleIDs
-        self.urlPatterns = urlPatterns; self.readsScreen = readsScreen; self.builtIn = builtIn
+        self.urlPatterns = urlPatterns; self.readsScreen = readsScreen; self.builtIn = builtIn; self.enhance = enhance
     }
+
+    /// Whether clean-up runs for this mode. Off by default only for Coding: prompts to AI agents read fine as
+    /// spoken, and in 113 enhanced prompts the clean-up made ~11% worse (a question turned into a statement, an
+    /// instruction dropped) and fixed something that mattered in ~3%, for ~1.1 s more per dictation.
+    public var enhances: Bool { enhance ?? Self.enhancesByDefault(id) }
+    public static func enhancesByDefault(_ id: String) -> Bool { id != "coding" }
 
     public static let defaults: [Mode] = [
         Mode(id: "coding", name: "Coding", instructions: """

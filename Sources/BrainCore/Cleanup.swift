@@ -113,6 +113,8 @@ public final class CleanupPolisher: Polisher, @unchecked Sendable {
 
     public func polish(raw: String, language: String?, context: AppContext, reader: ContextReader) async -> PolishResult {
         let mode = modes.resolve(context)
+        // My choice for this mode, so it wins over "no key": nothing is sent, and no notice nags about a key.
+        if !mode.enhances { return PolishResult(text: nil, modeID: mode.id, status: CleanupStatusText.offForMode, ms: 0) }
         guard let model else { return PolishResult(text: nil, modeID: mode.id, status: "no-key", ms: 0) }
         // Nothing is sent when the dictation was cancelled or is too short to need clean-up.
         if Task.isCancelled { return PolishResult(text: nil, modeID: mode.id, status: "cancelled", ms: 0) }

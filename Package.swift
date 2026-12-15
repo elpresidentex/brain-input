@@ -11,7 +11,7 @@ let package = Package(
         .executable(name: "brain", targets: ["brain"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/FluidInference/FluidAudio", revision: "762baf6733ca0f0dbeb1ce335363fc75066bd2c9"),
+        .package(url: "https://github.com/FluidInference/FluidAudio", revision: "ee78635d23d52379117554ba72358b65a0612447"),
     ],
     targets: [
         .binaryTarget(name: "whisper", path: "Vendor/whisper.xcframework"),

@@ -19,6 +19,9 @@ struct SettingsView: View {
     @State private var keyStored = false
     @State private var axTrusted = ClipboardPaster.trusted
     @State private var mic = MicRecorder.permission
+    @AppStorage("muteWhileDictating") private var muteWhileDictating = true
+    @AppStorage("micWarmSeconds") private var micWarmSeconds = MicWarmPolicy.defaultSeconds
+    @AppStorage("releaseMicWhenAudioPlaying") private var releaseMicWhenAudioPlaying = true
 
     var body: some View {
         Form {
@@ -42,6 +45,22 @@ struct SettingsView: View {
                     Text("Hold to talk").tag("hold")
                     Text("Press to toggle").tag("toggle")
                 }
+            }
+            SwiftUI.Section("Sound") {
+                Toggle("Mute the Mac's sound while dictating", isOn: $muteWhileDictating)
+                Text("Music keeps playing, silently. With a Bluetooth headset as the microphone, the sound returns once the headset has left call mode: about a second after the microphone is released.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Picker("Keep microphone ready", selection: $micWarmSeconds) {
+                    ForEach(MicWarmPolicy.choices, id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) }
+                }
+                Text(micWarmSeconds == 0
+                     ? "Every dictation starts cold, with a short \"Starting microphone…\" wait. The microphone is released as soon as you finish."
+                     : "The next dictation starts at once and the first words aren't lost. Meanwhile the microphone indicator (orange dot) stays on, and AirPods or other Bluetooth headsets stay in low-quality call mode (and muted, if muting is on) until the time runs out.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Release it right away when audio is playing", isOn: $releaseMicWhenAudioPlaying)
+                    .disabled(micWarmSeconds == 0)
+                Text("If music or a video was playing when you started, the microphone is let go right after you finish, so the sound comes back in about a second. The next dictation then starts cold.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             SwiftUI.Section("Speech to text (on this Mac)") {
                 ForEach(ModelLocator.catalog) { ModelCard(model: $0) }
@@ -103,6 +122,9 @@ struct SettingsView: View {
                 LabeledContent("Version", value: AppInfo.version)
                 Link("Check for a newer version", destination: AppInfo.releases)
                 Link("Report a problem or suggest something", destination: AppInfo.issues)
+                Button("Show log file (attach it when you report a problem)") {
+                    NSWorkspace.shared.activateFileViewerSelecting([Log.url])
+                }.buttonStyle(.link)
                 Link("Source code and licences (GPL-3.0)", destination: AppInfo.repo)
                 Link("Privacy", destination: AppInfo.privacy)
                 Text("Free software, provided without warranty. Speech recognition by NVIDIA Parakeet (via FluidAudio) and OpenAI Whisper (via whisper.cpp). Parts are adapted from VoiceInk.")

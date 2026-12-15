@@ -41,3 +41,10 @@ What cannot be tested automatically because it needs a person, a microphone or a
 
 ## Seen while building
 - You dictated once into MarkEdit at 13:41 (21 s of audio, 2.27 s to the clipboard). Accessibility was still off then, so the text was left on the clipboard instead of pasted: step 3 above fixes that.
+
+## Mute while dictating (0.1.5)
+- [ ] Music on AirPods, AirPods as the microphone: it goes silent when a dictation starts and comes back about 6 s after it ends, in normal quality, and the stem controls work again.
+- [ ] Same with the MacBook microphone picked: the sound comes back as soon as the dictation ends.
+- [ ] A second dictation within 5 s: no sound in between. Esc twice also brings the sound back.
+- [ ] Mac already muted before a dictation: it stays muted afterwards. Quit while recording: the sound comes back.
+- [ ] A dictation during a meeting recording does not mute the call.

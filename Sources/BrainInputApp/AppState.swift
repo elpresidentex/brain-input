@@ -17,7 +17,10 @@ final class AppState: ObservableObject {
 
     @Published var phase: Phase = .idle {
         // A first Esc only counts for the dictation it was pressed in.
-        didSet { if !phase.isActive { escDeadline = nil } }
+        didSet {
+            if !phase.isActive { escDeadline = nil }
+            escapeTap.setActive(phase.isActive)
+        }
     }
     /// Which page the main window shows; the menu's History and Settings items set it.
     @Published var mainSection: Section? = .history
@@ -38,6 +41,35 @@ final class AppState: ObservableObject {
     let paster = ClipboardPaster()
     let reader = AXContextReader()
     let mic = MicRecorder()
+    let outputMute = OutputMuteSession(devices: SystemOutputs())
+
+    /// Silences the Mac's output for a dictation. Never during a meeting, where I have to hear the call.
+    func muteOutput() {
+        if Pref.d.bool(forKey: "muteWhileDictating"), !meetingActive { outputMute.mute() }
+    }
+
+    /// Picks this dictation's warm time, before the output is muted (muting does not stop playback, but it is asked
+    /// first anyway). Audio playing means I want it back soon, so the microphone is released right after the dictation.
+    private func chooseWarmSeconds() {
+        // A warm headset mic can keep its own output side "running" (AirPods are one device), which would read as music
+        // playing and drop the warm time on every quick follow-up. Keep the decision of the dictation that warmed it.
+        if mic.isWarm { Log.write("dictation start: warm mic, keeping warm=\(Int(mic.warmSeconds))"); return }
+        let playing = outputMute.outputIsPlaying()
+        mic.warmSeconds = MicWarmPolicy.effectiveSeconds(setting: Pref.d.integer(forKey: "micWarmSeconds"),
+                                                         releaseWhenAudioPlaying: Pref.d.bool(forKey: "releaseMicWhenAudioPlaying"),
+                                                         audioWasPlaying: playing)
+        Log.write("dictation start: audio_playing=\(playing) warm=\(Int(mic.warmSeconds))")
+    }
+
+    /// Stops a dictation's microphone and brings the sound back. With a Bluetooth microphone the headset stays in call
+    /// mode until the warm engine lets go of it, so the sound returns after that, with a second to switch back.
+    private func stopMic() -> [Float] {
+        let bluetooth = mic.usesBluetooth
+        let samples = mic.stop()
+        // Not warm when stop() released it (warm time 0, or a dead input it dropped).
+        outputMute.restore(after: MicWarmPolicy.restoreDelay(bluetooth: bluetooth, warmSeconds: mic.isWarm ? mic.warmSeconds : 0))
+        return samples
+    }
 
     /// The microphone choice changed (or the chosen one went away): rebuild the warm engine on the next dictation.
     func micDeviceChanged(onlyIfSelectedGone: Bool = false) {
@@ -54,6 +86,9 @@ final class AppState: ObservableObject {
     @Published var styleBusy: String?
     var whisper: (any LocalSpeechModel)?
     @Published var preview = ""
+    /// A short line about the microphone under the live text (a switch under way, or one that failed). Not a notice:
+    /// a notice replaces the phase and would end the recording's display.
+    @Published var micNote: String?
     private var previewTask: Task<Void, Never>?
     private var feedTask: Task<Void, Never>?
     /// Transcribes the current recording chunk by chunk while I talk; nil when not recording.
@@ -68,11 +103,12 @@ final class AppState: ObservableObject {
     private var noticeTask: Task<Void, Never>?
     private var processingTask: Task<Void, Never>?
     private var escMonitors: [Any] = []
+    /// Swallows Esc while a dictation runs. Shared with the tap thread, so it never touches `phase` itself.
+    private let escapeTap = EscapeTap { AppState.shared.escapePressed() }
 
     private init() {
         Pref.registerDefaults()
         store = try! NotesStore()
-        mic.warmSeconds = 15
         mic.onLevel = { [weak self] l in Task { @MainActor in self?.level = l } }
         paster.onNeedsManualPaste = { [weak self] in
             self?.notice("Copied. Press ⌘V (grant Accessibility to paste automatically)", seconds: 4)
@@ -81,15 +117,19 @@ final class AppState: ObservableObject {
 
     func start() {
         Log.trim()
+        Log.installExceptionLogging()
+        Log.write("starting; \(Log.systemSummary)")
         indicator.attach(self)
         registerHotkeys()
         installEscapeMonitor()
         reinstallMonitorsWhenTrusted()
+        outputMute.restore()      // in case the app quit or crashed while it had the sound muted
         loadModel()
         reloadHistory()
         meetings.startWatching()
         if OnboardingController.needed { OnboardingController.shared.show() }
-        Log.write("launched; accessibility=\(ClipboardPaster.trusted) mic=\(MicRecorder.permission.rawValue)")
+        Log.write("launched; accessibility=\(ClipboardPaster.trusted) mic=\(MicRecorder.permission.rawValue) speech_model=\(Pref.whisperModel) "
+                  + "installed_models=\(ModelLocator.available()) encoder=\(ParakeetTranscriber.encoderMode.rawValue)")
     }
 
     func registerHotkeys() {
@@ -115,6 +155,9 @@ final class AppState: ObservableObject {
         Task {
             await old?.unload()
             let t0 = Date()
+            if let p = w as? ParakeetTranscriber {
+                await p.setOnSwitchedToNeuralEngine { ms in Log.write("speech model switched to the Neural Engine after \(ms) ms of background compile") }
+            }
             do {
                 try await w.load()
                 _ = try await w.transcribe(samples: [Float](repeating: 0.01, count: 16000), prompt: nil)   // warm-up
@@ -124,7 +167,7 @@ final class AppState: ObservableObject {
             } catch {
                 guard gen == loadGeneration else { return }
                 modelStatus = "The speech model could not be loaded. Delete it in Settings and download it again."
-                Log.write("model load failed: \(error)")
+                Log.write("model load failed: model=\(Pref.whisperModel) after \(msSince(t0)) ms: \(String(reflecting: error)) [\(error.localizedDescription)]")
             }
             buildPipeline()
         }
@@ -171,7 +214,8 @@ final class AppState: ObservableObject {
             await learnFromEdits()
         }
         let styleLearner = StyleLearner(store: styles, notes: store)
-        if styleBusy == nil, styleLearner.isDue(rec.modeID), let model = thinkingModel {
+        // A style card only shapes the clean-up prompt; a mode that is never enhanced has no use for one.
+        if styleBusy == nil, modes.mode(id: rec.modeID)?.enhances ?? true, styleLearner.isDue(rec.modeID), let model = thinkingModel {
             regenerateStyle(rec.modeID, model: model)
         }
     }
@@ -244,17 +288,20 @@ final class AppState: ObservableObject {
             }
             do {
                 let mic = self.mic
+                chooseWarmSeconds()
+                muteOutput()      // before the start, so a headset's switch to call mode is not heard
                 try await Task.detached { try mic.start() }.value     // a cold start blocks; keep the main actor free
                 // Show "Listening" only once sound really arrives, so I know when it is safe to start talking.
                 let t0 = Date()
                 while !mic.isReady, Date().timeIntervalSince(t0) < 2, !stopWhenReady { try? await Task.sleep(for: .milliseconds(25)) }
+                muteOutput()      // again: the output can change while the microphone starts
                 phase = .recording; startPreview()
                 Log.write("mic ready after \(msSince(t0)) ms (warm=\(warm))")
-            } catch { notice("Microphone error: \(error.localizedDescription)", seconds: 4); Log.write("mic start failed: \(error)"); return }
+            } catch { outputMute.restore(); notice("Microphone error: \(error.localizedDescription)", seconds: 4); Log.write("mic start failed: \(error)"); return }
             if stopWhenReady { finishDictation(); return }
             if releasedEarly {
                 // The key came up while the microphone was starting: a tap. Toggle on, or in hold-only mode discard.
-                if Pref.hotkeyMode == "hold" { stopPreview(); mic.stop(); phase = .idle } else { toggledOn = true }
+                if Pref.hotkeyMode == "hold" { stopPreview(); _ = stopMic(); phase = .idle } else { toggledOn = true }
             }
         }
     }
@@ -267,7 +314,7 @@ final class AppState: ObservableObject {
         let previewAtRelease = (inFlight: previewInFlight, runs: previewRuns, engineMs: previewEngineMs)
         let live = self.live
         stopPreview()
-        let samples = mic.stop()
+        let samples = stopMic()
         level = 0
         guard samples.count > 4800, let pipeline else {     // under 0.3 s: an accidental tap
             if let live { Task { await live.cancel() } }
@@ -289,7 +336,9 @@ final class AppState: ObservableObject {
                     var parts: [String] = []
                     if rec.enhanced { parts.append("Enhanced with Claude") }
                     else if rec.cleanupStatus.hasPrefix("skipped") { parts.append("Not enhanced (too short)") }
-                    else if rec.cleanupStatus != "disabled" && rec.cleanupStatus != "no-key" { parts.append("Not enhanced · \(CleanupStatusText.reason(rec.cleanupStatus))") }
+                    else if rec.cleanupStatus != "disabled" && rec.cleanupStatus != "no-key" && rec.cleanupStatus != CleanupStatusText.offForMode {   // a choice, not news: quiet
+                        parts.append("Not enhanced · \(CleanupStatusText.reason(rec.cleanupStatus, modeName: modes.mode(id: rec.modeID)?.name))")
+                    }
                     if Pref.d.bool(forKey: "showCostAfterDictation"), let c = rec.costUSD { parts.append(UsageLedger.format(c)) }
                     if !parts.isEmpty { notice(parts.joined(separator: " · "), seconds: 1.8) }
                 }
@@ -301,9 +350,13 @@ final class AppState: ObservableObject {
     /// Esc twice drops a recording, or a transcription in progress, without inserting anything. The first press
     /// only arms it and shows "Press Esc again to cancel" with a countdown, so a stray Esc meant for the app in
     /// front no longer throws away a long dictation. (Same idea as VoiceInk's double-press Escape.)
+    /// Both presses are swallowed by `EscapeTap`, so the app in front never sees them. Without Accessibility the
+    /// tap cannot be made; until the grant, monitors that only watch stand in (and the Esc reaches the app too).
     private func installEscapeMonitor() {
         escMonitors.forEach(NSEvent.removeMonitor)
         escMonitors = []
+        if escapeTap.install() { return }
+        Log.write("Esc tap unavailable; watching Esc without swallowing it until Accessibility is granted")
         let handler: (NSEvent) -> Void = { e in
             guard e.keyCode == UInt16(kVK_Escape) else { return }
             DispatchQueue.main.async { AppState.shared.escapePressed() }
@@ -347,7 +400,7 @@ final class AppState: ObservableObject {
         switch phase {
         case .recording:
             if let live { Task { await live.cancel() } }
-            stopPreview(); _ = mic.stop(); level = 0; toggledOn = false
+            stopPreview(); _ = stopMic(); level = 0; toggledOn = false
             notice("Cancelled", seconds: 1)
         case .transcribing, .polishing:
             processingTask?.cancel(); processingTask = nil
@@ -478,6 +531,9 @@ final class AppState: ObservableObject {
 final class IndicatorController {
     private var panel: NSPanel?
     private var observer: Any?
+    private var mouseMonitors: [Any] = []
+    /// The microphone chip, in the hosting view's top-left coordinates; zero while it is not shown.
+    private var chipFrame = CGRect.zero
     /// The meeting counter has its own panel up top, so it never covers a call app's controls at the bottom.
     private let badge = MeetingBadgeController()
 
@@ -487,13 +543,30 @@ final class IndicatorController {
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
         p.level = .statusBar; p.ignoresMouseEvents = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.contentView = NSHostingView(rootView: IndicatorView().environmentObject(state))
+        p.becomesKeyOnlyIfNeeded = true; p.acceptsMouseMovedEvents = true
+        p.contentView = FirstClickHostingView(rootView: IndicatorView().environmentObject(state)
+            .onPreferenceChange(MicChipFrameKey.self) { [weak self] f in MainActor.assumeIsolated { self?.chipFrame = f; self?.updateMouseThrough() } })
         if let screen = NSScreen.main {
             p.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 210, y: screen.visibleFrame.minY + 28))
         }
         p.orderFrontRegardless()
         panel = p
         badge.attach(state)
+        // The panel lets clicks through to the app below, except on the microphone chip: it takes mouse events only
+        // while the pointer is over the chip. A global monitor sees moves over other apps, a local one over the panel.
+        let moved: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.updateMouseThrough() } }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: moved) { mouseMonitors.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { e in moved(e); return e }) { mouseMonitors.append(l) }
+    }
+
+    @MainActor private func updateMouseThrough() {
+        guard let panel, let content = panel.contentView else { return }
+        var over = false
+        if chipFrame != .zero {
+            let inWindow = NSRect(x: chipFrame.minX - 4, y: content.bounds.height - chipFrame.maxY - 4, width: chipFrame.width + 8, height: chipFrame.height + 8)
+            over = panel.convertToScreen(inWindow).contains(NSEvent.mouseLocation)
+        }
+        if panel.ignoresMouseEvents == over { panel.ignoresMouseEvents = !over }
     }
 
     /// Follows the screen the pointer is on, so the pill shows where I am working.
@@ -523,8 +596,13 @@ struct IndicatorView: View {
             case .starting: ProgressView().controlSize(.small); Text("Starting microphone…")
             case .recording:
                 LevelBars(level: state.level)
-                if state.preview.isEmpty { Text("Listening") }
-                else { Text(state.preview).lineLimit(3).truncationMode(.head).multilineTextAlignment(.leading).frame(maxWidth: 340, alignment: .leading) }
+                VStack(alignment: .leading, spacing: 1) {
+                    if state.preview.isEmpty { Text("Listening") }
+                    else { Text(state.preview).lineLimit(3).truncationMode(.head).multilineTextAlignment(.leading).frame(maxWidth: 310, alignment: .leading) }
+                    // A switch note ("Switching to…", "Could not switch…") is news, so it shows in words.
+                    if let note = state.micNote { Text(note).font(.system(size: 9, design: .rounded)).foregroundStyle(.white.opacity(0.6)).lineLimit(1).truncationMode(.middle).frame(maxWidth: 310, alignment: .leading) }
+                }
+                MicChip().padding(.leading, 8)
             case .transcribing: ProgressView().controlSize(.small); Text(state.fileTranscribing ? "Waiting for file transcription…" : "Transcribing")
             case .polishing: ProgressView().controlSize(.small); Text("Polishing")
             case .notice(let text): Text(text).lineLimit(2)

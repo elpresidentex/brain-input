@@ -49,11 +49,65 @@ final class CleanupTests: XCTestCase {
         XCTAssertFalse(call.user.contains("<screen>"), "email mode does not read the screen")
     }
 
-    func testCodingModeReadsScreen() async throws {
+    func testCodingModeReadsScreenWhenEnhanced() async throws {
         let model = MockLanguageModel("Open Pipeline.swift")
-        let (p, _) = try pipeline(model, raw: "open pipeline dot swift\(pad)", ctx: AppContext(bundleID: "com.microsoft.VSCode", appName: "Code"), visible: "Pipeline.swift")
+        let ins = MockInserter(), modes = tempModes()
+        modes.save(modes.all.map { var m = $0; if m.id == "coding" { m.enhance = true }; return m })
+        let p = DictationPipeline(transcriber: MockTranscriber("open pipeline dot swift\(pad)"), inserter: ins,
+                                  reader: MockContextReader(context: AppContext(bundleID: "com.microsoft.VSCode", appName: "Code"), visible: "Pipeline.swift"),
+                                  store: try tempStore(), polisher: CleanupPolisher(model: model, modes: modes))
         await p.process(samples: [0.1])
         XCTAssertTrue(model.calls[0].user.contains("<screen>\nPipeline.swift\n</screen>"))
+    }
+
+    func testCodingModeIsNotEnhancedByDefault() async throws {
+        let model = MockLanguageModel("Polished.")
+        let claude = AppContext(bundleID: "com.anthropic.claudefordesktop", appName: "Claude")
+        let (p, ins) = try pipeline(model, raw: "um can you check why the build fails on intel\(pad)", ctx: claude)
+        let rec = await p.process(samples: [0.1])
+        XCTAssertEqual(model.calls.count, 0, "no Claude call for coding mode")
+        XCTAssertEqual(rec?.modeID, "coding"); XCTAssertEqual(rec?.cleanupStatus, CleanupStatusText.offForMode)
+        XCTAssertNil(rec?.cleaned); XCTAssertFalse(rec!.enhanced); XCTAssertNil(rec?.costUSD)
+        XCTAssertEqual(ins.field, "Can you check why the build fails on intel\(pad)", "fillers still go")
+        XCTAssertEqual(CleanupStatusText.reason(rec!.cleanupStatus, modeName: "Coding"), "off for Coding")
+        XCTAssertFalse(CleanupStatusText.reason(rec!.cleanupStatus).isEmpty)
+        // ⌃⌥Z still brings back the transcript with its fillers.
+        let undone = await p.undoToRaw()
+        XCTAssertTrue(undone); XCTAssertEqual(ins.field, "um can you check why the build fails on intel\(pad)")
+
+        // Other modes still call Claude.
+        let (q, _) = try pipeline(model, raw: "hi thomas thanks for the slides\(pad)", ctx: mail)
+        let r2 = await q.process(samples: [0.1])
+        XCTAssertEqual(model.calls.count, 1); XCTAssertEqual(r2?.cleanupStatus, "ok")
+    }
+
+    func testOffForModeWinsOverMissingKey() async throws {
+        let (p, _) = try pipeline(nil, raw: "open the terminal please\(pad)", ctx: AppContext(bundleID: "com.apple.Terminal"))
+        let rec = await p.process(samples: [0.1])
+        XCTAssertEqual(rec?.cleanupStatus, CleanupStatusText.offForMode)
+    }
+
+    func testEnhanceSettingDefaultsAndLegacyJSON() throws {
+        XCTAssertFalse(Mode.defaults.first { $0.id == "coding" }!.enhances)
+        XCTAssertTrue(Mode.defaults.filter { $0.id != "coding" }.allSatisfy(\.enhances))
+        // A modes.json written before the setting existed: no "enhance" key anywhere.
+        let legacy = """
+        [{"id":"coding","name":"Coding","instructions":"x","bundleIDs":[],"urlPatterns":[],"readsScreen":true,"builtIn":true},
+         {"id":"email","name":"Email","instructions":"y","bundleIDs":[],"urlPatterns":[],"readsScreen":false,"builtIn":true},
+         {"id":"custom-abc","name":"Mine","instructions":"z","bundleIDs":[],"urlPatterns":[],"readsScreen":false,"builtIn":false}]
+        """
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("modes-\(UUID().uuidString).json")
+        try Data(legacy.utf8).write(to: url)
+        let store = ModeStore(url: url)
+        XCTAssertNil(store.mode(id: "coding")?.enhance)
+        XCTAssertEqual(store.mode(id: "coding")?.enhances, false)
+        XCTAssertEqual(store.mode(id: "email")?.enhances, true)
+        XCTAssertEqual(store.mode(id: "custom-abc")?.enhances, true)
+        // An explicit choice survives a save and reload, and nil stays unwritten.
+        store.save(store.all.map { var m = $0; if m.id == "coding" { m.enhance = true }; return m })
+        let reloaded = ModeStore(url: url)
+        XCTAssertEqual(reloaded.mode(id: "coding")?.enhances, true)
+        XCTAssertFalse(String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("\"enhance\" : null"))
     }
 
     func testFallsBackToRawWithoutKeyOnErrorAndOnTimeout() async throws {

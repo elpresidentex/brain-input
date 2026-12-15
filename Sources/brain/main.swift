@@ -8,7 +8,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 func flag(_ name: String) -> Bool { args.contains(name) }
 func option(_ name: String) -> String? { args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 func fail(_ msg: String) -> Never { FileHandle.standardError.write(Data((msg + "\n").utf8)); exit(1) }
-let valueOptions: Set<String> = ["--model", "--kind", "--prompt", "--fixtures", "--claude-model", "--seconds", "--speed", "--preview-every", "--preview-step", "-parakeetEncoder"]
+let valueOptions: Set<String> = ["--every", "--model", "--kind", "--prompt", "--fixtures", "--claude-model", "--seconds", "--speed", "--preview-every", "--preview-step", "-parakeetEncoder"]
 let positional: [String] = {
     var out: [String] = []; var skip = false
     for a in args.dropFirst() {
@@ -119,8 +119,9 @@ case "bench":
     for f in positional {
         let s = try AudioLoader.load16kMono(URL(fileURLWithPath: f))
         t0 = Date(); let t = try await w.transcribe(samples: s, prompt: nil)
-        print(String(format: "%@: audio %.1f s, transcribe %d ms, lang %@, footprint %d MB\n  %@", (f as NSString).lastPathComponent,
-                     Double(s.count) / 16000, msSince(t0), t.language ?? "?", residentMB(), t.text))
+        print(String(format: "%@: audio %.1f s, transcribe %d ms, lang %@, engine %@, footprint %d MB\n  %@", (f as NSString).lastPathComponent,
+                     Double(s.count) / 16000, msSince(t0), t.language ?? "?", t.stats?.engine ?? "?", residentMB(), t.text))
+        if let wait = option("--every").flatMap(Double.init) { try await Task.sleep(for: .seconds(wait)) }
     }
     await w.unload()
 case "live-bench":

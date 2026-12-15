@@ -7,6 +7,11 @@ Brain Input is licensed under the GNU General Public License v3.0 (see `LICENSE`
 **VoiceInk** · https://github.com/Beingpax/VoiceInk · GPL-3.0
 - `Sources/BrainWhisper/WhisperTranscriber.swift`: whisper context handling, adapted from `LibWhisper.swift`.
 - `Sources/BrainInputApp/System.swift` (`ClipboardPaster`): clipboard snapshot and restore, transient pasteboard markers and the ⌘V event, adapted from `CursorPaster.swift` and `ClipboardManager.swift`.
+- `Sources/BrainCore/FillerCleanup.swift`: filler removal and gap repair, from `FillerWordCleanup` in `TranscriptionOutputFilter.swift` (VoiceInk 2.27).
+- `Sources/BrainCore/LearnPolicy.swift`: rules for which edits are learned, from `AutoLearnLocalReviewPolicy` in `AutoLearnLocalReviewer.swift` (VoiceInk 2.27).
+- `Sources/BrainWhisper/ParakeetTranscriber.swift` (silence trimming): voice activity detection before Parakeet, after `FluidAudioTranscriptionService.swift`.
+- `Sources/BrainCore/SessionPolicy.swift`: lock-screen check for shortcuts, from `UserSessionInputPolicy.swift`.
+- `Sources/BrainInputApp/System.swift` (`DisplayAwake`, the paste queue and delay, the dead-input check in `MicRecorder.stop`): from `ScreenSleepPreventer.swift`, `CursorPaster.swift` and `CoreAudioRecorder.swift`.
 
 ## Libraries shipped inside the app
 
@@ -27,6 +32,12 @@ Copyright the FluidInference team. The licence text is at https://www.apache.org
 
 **Parakeet TDT 0.6B v3** · NVIDIA · https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3 · CC-BY-4.0
 Core ML conversion by FluidInference: https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml
+
+**Parakeet Ultra** · Moondream, post-trained from NVIDIA Parakeet TDT 0.6B v3 · https://huggingface.co/moondream/parakeet-ultra · CC-BY-4.0
+Core ML conversion by FluidInference: https://huggingface.co/FluidInference/parakeet-ultra-coreml
+
+**Silero VAD** (silence trimming) · https://github.com/snakers4/silero-vad · MIT
+Core ML conversion by FluidInference: https://huggingface.co/FluidInference/silero-vad-coreml
 
 **Whisper large-v3 turbo** · OpenAI · https://github.com/openai/whisper · MIT
 ggml conversion from https://huggingface.co/ggerganov/whisper.cpp

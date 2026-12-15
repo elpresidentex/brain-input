@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        AppState.shared.outputMute.restore()
         // whisper's Metal backend asserts if the context is still alive at exit.
         let sem = DispatchSemaphore(value: 0)
         Task.detached { await AppState.shutdown(); sem.signal() }
@@ -222,7 +223,7 @@ struct HistoryView: View {
                     Text(r.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
                     Text(r.context.appName).bold()
                     Chip(r.modeID)
-                    if r.enhanced { Chip("enhanced") } else if r.cleaned == nil { Chip("raw · \(CleanupStatusText.reason(r.cleanupStatus))") }
+                    if r.enhanced { Chip("enhanced") } else if r.cleaned == nil { Chip("raw · \(CleanupStatusText.reason(r.cleanupStatus, modeName: state.modes.mode(id: r.modeID)?.name))") }
                     if let c = r.costUSD { Chip(UsageLedger.format(c)) }
                     if r.revertedToRaw { Chip("reverted") }
                     Spacer()

@@ -33,7 +33,7 @@ public final class MCPServer {
         switch msg["method"] as? String {
         case "initialize":
             return reply(["protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18", "capabilities": ["tools": [String: Any]()],
-                          "serverInfo": ["name": "brain-input", "version": "0.1.0"],
+                          "serverInfo": ["name": "brain-input", "version": "0.1.9"],
                           "instructions": "Notes from Brain Input: meeting notes (with Me/Them transcripts), dictation history and transcripts of audio files. Read-only."])
         case "ping": return reply([:])
         case "tools/list": return reply(["tools": Self.tools])

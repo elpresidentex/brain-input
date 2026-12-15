@@ -31,5 +31,5 @@ else
 fi
 shasum -a 256 "$DMG"
 # The landing page links to .../releases/latest/download/BrainInput-latest.dmg, so each release also needs a copy without the version.
-# Upload both:  gh release upload "v$VERSION" "$DMG" build/BrainInput-latest.dmg --clobber
+# scripts/publish.sh uploads both and deploys the site afterwards; use it instead of uploading by hand.
 cp "$DMG" build/BrainInput-latest.dmg

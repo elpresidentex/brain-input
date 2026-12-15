@@ -78,7 +78,7 @@ extension LanguageModel {
 public struct PolishResult: Sendable {
     public var text: String?      // nil means: use the raw transcript
     public var modeID: String
-    public var status: String     // ok | no-key | timeout | error: … | disabled
+    public var status: String     // ok | no-key | timeout | error: … | disabled | off for mode
     public var ms: Int
     public var costUSD: Double?
     public var detail: CleanupDetail?

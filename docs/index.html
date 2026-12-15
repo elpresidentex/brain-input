@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Brain Input · Talk. It types.</title>
+<title>Brain Input · Think out loud. Send it polished.</title>
 <meta name="description" content="Free, open-source dictation for Mac, without the $15 a month. Hold a key, speak, and clean text lands at your cursor. Speech recognition runs on your Mac: no word limit, no account, works offline.">
-<meta property="og:title" content="Brain Input · Talk. It types.">
+<meta property="og:title" content="Brain Input · Think out loud. Send it polished.">
 <meta property="og:description" content="Free, open-source dictation for Mac. Speech recognition runs on your Mac. Built in a weekend with Claude Fable.">
 <meta property="og:image" content="https://brain-input.vercel.app/media/still-email.jpg">
 <meta property="og:type" content="website">
@@ -28,14 +28,52 @@
   </header>
 
   <div class="hero">
-    <span class="tag">Brain Input · free · open source · beta</span>
-    <h1>Dictation without $15/month</h1>
-    <p class="lead">Writes text like you would write it. In Gmail, WhatsApp, Claude&nbsp;Code. Plus meeting notes without a bot.</p>
+    <span class="tag">Free · open source · beta <i class="wink">✦</i></span>
+    <h1>Think out loud.<br>Send it <span class="hl">polished<svg viewBox="0 0 300 18" preserveAspectRatio="none" aria-hidden="true"><path d="M3 12 C 40 2, 70 18, 110 9 S 190 3, 225 10 S 280 14, 297 5" /></svg></span>.</h1>
+    <p class="lead">Hold a key, talk, and clean text lands at your cursor: the email, the Slack reply, the prompt for your coding agent. Plus meeting notes without a bot joining the call.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/elpresidentex/brain-input/releases/latest/download/BrainInput-latest.dmg" data-track="download_clicked" data-where="hero">Download for Mac, free</a>
       <a class="btn ghost" href="https://github.com/elpresidentex/brain-input">View the source</a>
     </div>
-    <p class="req">Apple Silicon · macOS 15 or newer</p>
+    <p class="req">Apple Silicon · macOS 15 or newer · no account</p>
+    <p class="req intel" id="intel-note" hidden>This looks like an Intel Mac. Brain Input runs only on Macs with Apple silicon (M1 or newer); on Intel it will not open.</p>
+    <script>
+    // Warn, don't block: browsers on a Mac all say "Intel" in the user agent, so detection is a best guess.
+    // Chromium reports the CPU architecture; elsewhere the WebGL renderer names the GPU ("Apple M1" vs "Intel ..."/"AMD ...").
+    (function () {
+      if (!/Macintosh/.test(navigator.userAgent)) return;
+      var show = function () { document.getElementById('intel-note').hidden = false; };
+      if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+        navigator.userAgentData.getHighEntropyValues(['architecture']).then(function (v) { if (v.architecture === 'x86') show(); }).catch(function () {});
+        return;
+      }
+      try {
+        var gl = document.createElement('canvas').getContext('webgl'), ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+        var r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+        if (/Intel|AMD|Radeon|NVIDIA/i.test(r) && !/Apple/i.test(r)) show();
+      } catch (e) {}
+    })();
+    </script>
+    <div class="duo-demo" aria-label="Before and after: what you say and what lands in the email">
+      <div class="say"><span class="lab">You say</span><p id="say-t"></p></div>
+      <div class="arrow" aria-hidden="true"><span>⌃⌥ Space</span>→</div>
+      <div class="got"><span class="lab">It types</span><p id="got-t"></p></div>
+    </div>
+    <script>
+    // Sample pair, typed out in a loop. Static text for reduced motion.
+    (function () {
+      var pairs = [
+        ["Hey Sarah, um, so about Thursday, actually no wait, make it Friday, can we push the review to Friday, ten ish, and I'll send the deck tonight.", "Hi Sarah,\n\nCan we move the review to Friday at 10:00? I'll send the deck tonight.\n\nBest,\nArmin"],
+        ["Okay so for the agent, fix the, uh, the retry bug in sync dot ts, the one where the backoff never resets, and add a test.", "Fix the retry bug in `sync.ts`: the backoff never resets after a success. Add a regression test."],
+        ["Notes for the client call, three things, pricing is fine, timeline is tight, and they want a pilot in March.", "Client call:\n1. Pricing: agreed\n2. Timeline: tight\n3. Pilot requested for March"]
+      ];
+      var s = document.getElementById('say-t'), g = document.getElementById('got-t'), i = 0;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { s.textContent = pairs[0][0]; g.textContent = pairs[0][1]; return; }
+      function type(el, txt, speed, done) { var n = 0; (function t() { el.textContent = txt.slice(0, ++n); if (n < txt.length) setTimeout(t, speed); else if (done) setTimeout(done, 350); })(); }
+      function run() { var p = pairs[i++ % pairs.length]; g.textContent = ''; s.textContent = ''; type(s, p[0], 18, function () { type(g, p[1], 14, function () { setTimeout(run, 3200); }); }); }
+      run();
+    })();
+    </script>
     <div class="stage">
       <video id="demo" poster="media/still-email.jpg" autoplay muted loop playsinline aria-label="Demo in German: a spoken, rambling message becomes a clean email, a chat list and a coding prompt"></video>
       <script>
@@ -51,14 +89,31 @@
   </div>
 </div>
 
+<div class="marquee" aria-label="Works in your everyday apps"><div class="track"><span>Mail</span><span>Slack</span><span>WhatsApp</span><span>Notion</span><span>Linear</span><span>Cursor</span><span>Claude Code</span><span>Notes</span><span>Word</span><span>Your browser</span><span>Mail</span><span>Slack</span><span>WhatsApp</span><span>Notion</span><span>Linear</span><span>Cursor</span><span>Claude Code</span><span>Notes</span><span>Word</span><span>Your browser</span></div></div>
+
 <section id="features">
   <div class="wrap wide">
+    <span class="eyebrow">How it behaves</span>
     <h2>One key. It reads the room.</h2>
-    <p class="sub">The same voice comes out differently depending on where your cursor is.</p>
+    <p class="sub">The same voice comes out differently depending on where your cursor is. A client email sounds like one, a Slack reply sounds like one.</p>
     <div class="shots">
       <figure class="c-yellow"><span class="n">01</span><figcaption><b>Email</b><span>Paragraphs, greeting and sign-off. Filler words and "no wait, I mean" are gone.</span></figcaption><button class="zoom" type="button" data-full="media/still-email.jpg" aria-label="Enlarge: A rambling spoken message next to the clean email it became"><img src="media/still-email.jpg" alt="A rambling spoken message next to the clean email it became" loading="lazy"><i>Tap to enlarge</i></button></figure>
       <figure class="c-blue"><span class="n">02</span><figcaption><b>Chat</b><span>Short and casual. Say a list and it becomes a list.</span></figcaption><button class="zoom" type="button" data-full="media/still-chat.jpg" aria-label="Enlarge: A spoken list turned into a numbered chat message"><img src="media/still-chat.jpg" alt="A spoken list turned into a numbered chat message" loading="lazy"><i>Tap to enlarge</i></button></figure>
       <figure class="c-green"><span class="n">03</span><figcaption><b>Code</b><span>A prompt for your coding agent, with file and function names spelled as they are on screen.</span></figcaption><button class="zoom" type="button" data-full="media/still-code.jpg" aria-label="Enlarge: A dictated prompt with file names spelled as on screen"><img src="media/still-code.jpg" alt="A dictated prompt with file names spelled as on screen" loading="lazy"><i>Tap to enlarge</i></button></figure>
+    </div>
+  </div>
+</section>
+
+<section class="who">
+  <div class="wrap">
+    <span class="eyebrow">Who it is for</span>
+    <h2>Anyone whose job is words.</h2>
+    <p class="sub">You think faster than you type. Brain Input closes that gap.</p>
+    <div class="persona">
+      <div class="p c-yellow"><b>Founders &amp; executives</b><span>Clear the inbox between meetings. Answer long threads in the time it takes to say them.</span></div>
+      <div class="p c-blue"><b>Consultants &amp; advisors</b><span>Turn a call into a summary with decisions and action items, without a notetaker bot in the room.</span></div>
+      <div class="p c-green"><b>Engineers</b><span>Brief your coding agent out loud. File and function names come out spelled as on screen.</span></div>
+      <div class="p c-pink"><b>Writers &amp; researchers</b><span>Talk through a draft, then edit. Your dictionary learns the names and terms you use.</span></div>
     </div>
   </div>
 </section>
@@ -91,6 +146,7 @@
 
 <section>
   <div class="wrap story">
+    <span class="eyebrow">The story</span>
     <h2>Why this exists</h2>
     <p>I did not want to pay $15 a month for dictation when the hard parts are open: the speech models are free and run on a laptop. So I wrote a long brief, handed it to <b>Claude Fable</b>, and went away from the keyboard. A few weekend hours later there was a working app. I have been using it every day since.</p>
     <p>It is not a business. It is free, the source is open under GPL-3.0, and it stands on the shoulders of <a href="https://github.com/Beingpax/VoiceInk">VoiceInk</a>, <a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a> and <a href="https://github.com/FluidInference/FluidAudio">FluidAudio</a>. The feature set is inspired by <a href="https://www.monologue.to/">Monologue</a>, which is the polished, supported product if that is what you need.</p>
@@ -101,6 +157,7 @@
 
 <section class="band">
   <div class="wrap">
+    <span class="eyebrow">The toolkit</span>
     <h2>What is in the box</h2>
     <p class="sub">Small app, short list.</p>
     <div class="grid">
@@ -148,7 +205,7 @@
 
 <section class="final">
   <div class="wrap">
-    <h2>Free. Open source. Try it.</h2>
+    <h2>Your next email, out loud.</h2>
     <p class="sub">It is a beta, so things will break. Feedback is the whole point.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/elpresidentex/brain-input/releases/latest/download/BrainInput-latest.dmg" data-track="download_clicked" data-where="footer">Download for Mac, free</a>
@@ -159,9 +216,10 @@
 
 <section class="band" id="faq">
   <div class="wrap">
+    <span class="eyebrow">FAQ</span>
     <h2>Questions</h2>
     <details><summary>Is it really free?</summary><p>Yes. The app is free and open source. Dictation with the local model costs nothing. The optional clean-up uses your own Claude API key and Anthropic bills you for it directly; in normal use that is cents, and the app shows the running total.</p></details>
-    <details><summary>Which Macs does it run on?</summary><p>Macs with Apple Silicon (M1 or newer) on macOS 15 (Sequoia) or newer. There is no Intel, Windows or iPhone version.</p></details>
+    <details><summary>Which Macs does it run on?</summary><p>Macs with Apple Silicon (M1 or newer) on macOS 15 (Sequoia) or newer. There is no Intel, Windows or iPhone version: on an Intel Mac the app opens only to say so.</p></details>
     <details><summary>Which languages?</summary><p>Parakeet covers 25 European languages, including English, German, Spanish and French. Whisper covers about 100 and can be downloaded in Settings. The language is detected for each dictation.</p></details>
     <details><summary>What does the app send over the network?</summary><p>The one-time model download, an anonymous "opened" count at start (app and macOS version, no ID; you can switch it off), and, only with your API key, the clean-up calls. Those contain the transcript, the app name and window title, your dictionary and style notes; in coding apps also visible window text so names are spelled right. Never audio.</p></details>
     <details><summary>Something is broken. Where do I report it?</summary><p>On <a href="https://github.com/elpresidentex/brain-input/issues">GitHub Issues</a>. There is no support team, just me, but I read everything.</p></details>

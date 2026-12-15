@@ -74,7 +74,7 @@ swift test                   # 79 tests, about 80 s; no paid API calls, no permi
 
 The build script refuses a checkout that lacks commits from your local `master`; `ALLOW_STALE=1` overrides that.
 
-Needs the Xcode 26 toolchain. `scripts/release.sh` makes the signed and notarized DMG. Design notes are in [`dev-notes/decisions.md`](dev-notes/decisions.md); the brief the first version was built from is in [`dev-notes/original-brief.md`](dev-notes/original-brief.md).
+Needs the Xcode 26 toolchain. `scripts/release.sh` makes the signed and notarized DMG; `scripts/publish.sh` builds it, pushes a squashed commit to GitHub, creates the release and deploys the site, in that order. Design notes are in [`dev-notes/decisions.md`](dev-notes/decisions.md); the brief the first version was built from is in [`dev-notes/original-brief.md`](dev-notes/original-brief.md).
 
 On a Mac that has VoiceInk's whisper.cpp build in `~/VoiceInk-Dependencies/whisper.cpp/build-apple/`, `scripts/setup-vendor.sh --install-hook` links that framework instead of building it, and adds a git `post-checkout` hook so every new checkout or `git worktree add` gets the link.
 

@@ -22,7 +22,11 @@ swift build -c release 2>&1 | tail -3
 BIN=.build/release
 APP=build/BrainInput.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
-cp "$BIN/BrainInputApp" "$APP/Contents/MacOS/BrainInput"
+# The app runs only on Apple Silicon. Its executable also carries a tiny Intel slice (scripts/IntelStub.swift) that
+# explains this and quits, so Intel users see a clear message instead of macOS's generic "not supported on this Mac".
+STUB=.build/intel-stub
+swiftc -O -target "x86_64-apple-macos$MIN_OS" -o "$STUB" scripts/IntelStub.swift
+lipo -create -output "$APP/Contents/MacOS/BrainInput" "$BIN/BrainInputApp" "$STUB"
 cp "$BIN/brain" "$APP/Contents/MacOS/brain"
 cp Assets/AppIcon.icns Assets/MenuBarIcon*.png "$APP/Contents/Resources/"
 ditto Vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framework "$APP/Contents/Frameworks/whisper.framework"
@@ -48,6 +52,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSCalendarsFullAccessUsageDescription</key><string>Brain Input reads the current calendar event to title meeting notes and list participants.</string>
 </dict></plist>
 PLIST
+lipo "$APP/Contents/MacOS/BrainInput" -verify_arch arm64 x86_64 || { echo "not building: BrainInput lacks the arm64 app or the Intel notice" >&2; exit 1; }
 # Refuse an app whose binaries need a newer macOS than LSMinimumSystemVersion promises (a vendored whisper.framework
 # built for a newer macOS would otherwise only fail on the user's Mac, with "cannot use this version of macOS").
 for f in "$APP/Contents/MacOS/BrainInput" "$APP/Contents/MacOS/brain" "$APP/Contents/Frameworks/whisper.framework/whisper"; do
